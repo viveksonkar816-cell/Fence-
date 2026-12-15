@@ -153,6 +153,7 @@ jobs:
       - name: Render slice ${{ matrix.range }}
         env:
           WHATIF_SAMPLES: "10"
+          WHATIF_RT: "0"
         run: |
           mkdir -p "$PWD/frames_out"
           WHATIF_OUT="$PWD/frames_out" xvfb-run -a "$BLENDER" -b --factory-startup --python kit/build.py -- story --final --range ${{ matrix.range }}
@@ -160,6 +161,7 @@ jobs:
         with:
           name: frames-${{ matrix.i }}
           path: frames_out
+          retention-days: 3
           if-no-files-found: error
 
   finish:
@@ -191,9 +193,4 @@ jobs:
           python kit/check.py story
       - uses: actions/upload-artifact@v4
         if: always()
-        with:
-          name: final-video
-          path: |
-            story/final.mp4
-            story/final_x78.mp4
-            story/qa_sheet.jpg
+        w
