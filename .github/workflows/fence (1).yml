@@ -1,0 +1,201 @@
+name: fence-video
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "smoke = voice + 3 test stills. full = render everything (run smoke first)"
+        default: smoke
+        type: choice
+        options: [smoke, full]
+      slices:
+        description: "render slices for full (20 run at a time)"
+        default: "40"
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      total: ${{ steps.t.outputs.total }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack the package
+        run: unzip -o -q fence-package.zip && ls
+      - uses: actions/cache@v4
+        with:
+          path: assets
+          key: assets-v1
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Install voice tools
+        run: pip install kokoro-onnx soundfile faster-whisper edge-tts imageio-ffmpeg numpy pillow
+      - name: Download assets (textures, models, sky, voice)
+        run: python kit/fetch_assets.py || python kit/fetch_assets.py
+      - name: Voice and timing
+        run: python kit/voice.py story
+      - name: Frame count
+        id: t
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          d = json.load(open("story/timing.json"))
+          end = round(d["voice_end"] + 1.0, 2)
+          print("total=" + str(int(round(end * 30)) + 1))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prep
+          path: |
+            story/timing.json
+            story/narration.wav
+            story/vo
+          if-no-files-found: error
+
+  smoke:
+    needs: prep
+    if: ${{ inputs.mode == 'smoke' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q fence-package.zip
+      - uses: actions/download-artifact@v4
+        with: { name: prep, path: story }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            assets
+            blender
+          key: assets-blender-v1
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb libgl1-mesa-dri libglu1-mesa libegl1 libxi6 libxrender1 libxkbcommon0 libsm6 libxxf86vm1 libxfixes3 libxext6 ffmpeg
+          pip install pillow
+          python kit/fetch_assets.py || python kit/fetch_assets.py
+          BL=$(python kit/blender_path.py)
+          echo "Blender path: $BL"
+          test -x "$BL" || { echo "Blender not found"; exit 1; }
+          "$BL" -b --factory-startup --version
+          echo "BLENDER=$BL" >> "$GITHUB_ENV"
+      - name: Speed test, 3 variants x 2 stills
+        run: |
+          run() { name=$1; shift; env "$@" xvfb-run -a "$BLENDER" -b --factory-startup --python kit/build.py -- story --stills 32,62 2>&1 | tee smoke_$name.log; mv story/stills story/stills_$name; }
+          run A WHATIF_SAMPLES=10 WHATIF_RT=0
+          run B WHATIF_SAMPLES=10 WHATIF_RT=0 WHATIF_MB=0
+          run C WHATIF_SAMPLES=10 WHATIF_RT=0 WHATIF_MB=0 WHATIF_SCALE=67
+          nproc | tee cpus.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-stills
+          path: |
+            story/stills_*
+            smoke_*.log
+            cpus.log
+
+  plan:
+    needs: prep
+    if: ${{ inputs.mode == 'full' }}
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, math
+          total = int("${{ needs.prep.outputs.total }}"); n = int("${{ inputs.slices }}")
+          size = math.ceil(total / n)
+          sl = []
+          for i in range(n):
+              a = i * size + 1; b = min(total, (i + 1) * size)
+              if a <= b: sl.append({"i": i, "range": f"{a}-{b}"})
+          print("matrix=" + json.dumps({"include": sl}))
+          PY
+
+  render:
+    needs: [prep, plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q fence-package.zip
+      - uses: actions/download-artifact@v4
+        with: { name: prep, path: story }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            assets
+            blender
+          key: assets-blender-v1
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb libgl1-mesa-dri libglu1-mesa libegl1 libxi6 libxrender1 libxkbcommon0 libsm6 libxxf86vm1 libxfixes3 libxext6
+          python kit/fetch_assets.py || python kit/fetch_assets.py
+          BL=$(python kit/blender_path.py)
+          echo "Blender path: $BL"
+          test -x "$BL" || { echo "Blender not found"; exit 1; }
+          "$BL" -b --factory-startup --version
+          echo "BLENDER=$BL" >> "$GITHUB_ENV"
+      - name: Render slice ${{ matrix.range }}
+        env:
+          WHATIF_SAMPLES: "10"
+          WHATIF_RT: "0"
+        run: |
+          mkdir -p "$PWD/frames_out"
+          WHATIF_OUT="$PWD/frames_out" xvfb-run -a "$BLENDER" -b --factory-startup --python kit/build.py -- story --final --range ${{ matrix.range }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.i }}
+          path: frames_out
+          retention-days: 3
+          if-no-files-found: error
+
+  finish:
+    needs: [prep, render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -o -q fence-package.zip
+      - uses: actions/download-artifact@v4
+        with: { name: prep, path: story }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "frames-*", path: story/frames, merge-multiple: true }
+      - uses: actions/cache@v4
+        with:
+          path: assets
+          key: assets-v1
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          pip install numpy pillow imageio-ffmpeg soundfile
+          python kit/fetch_assets.py || python kit/fetch_assets.py
+      - name: Sound, captions, check
+        run: |
+          python kit/sound.py story
+          python kit/finish.py story
+          python kit/check.py story
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: final-video
+          path: |
+            story/final.mp4
+            story/final_x78.mp4
+            story/qa_sheet.jpg
