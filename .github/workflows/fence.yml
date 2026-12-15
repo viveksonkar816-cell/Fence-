@@ -83,9 +83,9 @@ jobs:
           test -x "$BL" || { echo "Blender not found"; exit 1; }
           "$BL" -b --factory-startup --version
           echo "BLENDER=$BL" >> "$GITHUB_ENV"
-      - name: 3 test stills (timed)
+      - name: 3 test stills (timed, 10 samples)
         run: |
-          xvfb-run -a "$BLENDER" -b --factory-startup --python kit/build.py -- story --stills 0.5,14,32,50,62 2>&1 | tee smoke.log
+          WHATIF_SAMPLES=10 xvfb-run -a "$BLENDER" -b --factory-startup --python kit/build.py -- story --stills 0.5,32,62 2>&1 | tee smoke.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -146,6 +146,8 @@ jobs:
           "$BL" -b --factory-startup --version
           echo "BLENDER=$BL" >> "$GITHUB_ENV"
       - name: Render slice ${{ matrix.range }}
+        env:
+          WHATIF_SAMPLES: "10"
         run: |
           mkdir -p "$PWD/frames_out"
           WHATIF_OUT="$PWD/frames_out" xvfb-run -a "$BLENDER" -b --factory-startup --python kit/build.py -- story --final --range ${{ matrix.range }}
