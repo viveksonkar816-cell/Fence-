@@ -8,8 +8,8 @@ on:
         type: choice
         options: [smoke, full]
       slices:
-        description: "parallel render slices for full"
-        default: "20"
+        description: "render slices for full (20 run at a time)"
+        default: "40"
 
 env:
   DEBIAN_FRONTEND: noninteractive
@@ -83,16 +83,21 @@ jobs:
           test -x "$BL" || { echo "Blender not found"; exit 1; }
           "$BL" -b --factory-startup --version
           echo "BLENDER=$BL" >> "$GITHUB_ENV"
-      - name: 3 test stills (timed, 10 samples)
+      - name: Speed test, 3 variants x 2 stills
         run: |
-          WHATIF_SAMPLES=10 xvfb-run -a "$BLENDER" -b --factory-startup --python kit/build.py -- story --stills 0.5,32,62 2>&1 | tee smoke.log
+          run() { name=$1; shift; env "$@" xvfb-run -a "$BLENDER" -b --factory-startup --python kit/build.py -- story --stills 32,62 2>&1 | tee smoke_$name.log; mv story/stills story/stills_$name; }
+          run A WHATIF_SAMPLES=10 WHATIF_RT=0
+          run B WHATIF_SAMPLES=10 WHATIF_RT=0 WHATIF_MB=0
+          run C WHATIF_SAMPLES=10 WHATIF_RT=0 WHATIF_MB=0 WHATIF_SCALE=67
+          nproc | tee cpus.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: smoke-stills
           path: |
-            story/stills
-            smoke.log
+            story/stills_*
+            smoke_*.log
+            cpus.log
 
   plan:
     needs: prep
