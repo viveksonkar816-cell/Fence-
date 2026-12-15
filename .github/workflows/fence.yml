@@ -193,4 +193,9 @@ jobs:
           python kit/check.py story
       - uses: actions/upload-artifact@v4
         if: always()
-        w
+        with:
+          name: final-video
+          path: |
+            story/final.mp4
+            story/final_x78.mp4
+            story/qa_sheet.jpg
